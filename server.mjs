@@ -72,7 +72,7 @@ const send=(ws,data)=>{if(ws.readyState===WebSocket.OPEN&&ws.bufferedAmount<2560
 const error=(ws,message)=>send(ws,{type:'error',message});
 function roomNew(code){return {code,players:new Map(),host:null,phase:'lobby',engine:null,blocks:[],score:0,best:0,spawnY:520,reason:'',tick:0};}
 function draw(){return {sides:shapes[randomInt(4)],radius:35};}
-function fresh(p){p.active={...p.next,x:p.x||W/2,angle:0};p.next=draw();p.cooldown=0;}
+function fresh(p){p.sequence=(p.sequence||0)+1;p.active={...p.next,x:p.x||W/2,angle:0,sequence:p.sequence};p.next=draw();p.cooldown=0;}
 function start(r){r.engine=Engine.create({enableSleeping:true,positionIterations:16,velocityIterations:16});r.engine.gravity.y=1;World.add(r.engine.world,Bodies.rectangle(W/2,FLOOR+10,260,20,{isStatic:true,friction:0.85,label:'platform'}));r.blocks=[];r.score=0;r.spawnY=520;r.tick=0;r.reason='';r.phase='playing';let i=0;for(const p of r.players.values()){p.x=clamp(W/2+(i++-(r.players.size-1)/2)*95,40,W-40);p.next=draw();fresh(p);}}
 function end(r,reason,record=true){r.phase='over';r.reason=reason;if(record)r.best=Math.max(r.best,r.score);for(const p of r.players.values())p.active=null;broadcast(r);}
 function snapshot(r){return {type:'state',code:r.code,host:r.host,phase:r.phase,score:r.score,best:r.best,reason:r.reason,spawnY:r.spawnY,players:[...r.players.values()].map(p=>({id:p.id,name:p.name,color:p.color,active:p.active,next:p.next})),blocks:r.blocks.filter(b=>b.body.bounds.min.y<=r.spawnY+VIEW_DEPTH&&b.body.bounds.max.y>=r.spawnY-260).map(b=>({id:b.body.id,color:b.color,vertices:b.body.vertices.map(v=>[Math.round(v.x*10)/10,Math.round(v.y*10)/10]),stable:b.counted}))};}
