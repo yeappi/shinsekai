@@ -8,32 +8,60 @@ const {Engine,World,Bodies,Body,Resolver}=Matter;
 const PORT=Number(process.env.PORT||3000), W=720, FLOOR=720, LIMIT=220;
 const rooms=new Map(), colors=['#6ce0cf','#f2b66b','#a6a3ff','#ed86a5','#7bb8fa','#c5db7a','#f4e488','#d898e9'];
 const shapes=[3,4,5,6], clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
-// No-slip approximation on the supporting contact of an already settled block.
-// Matter normals point from B toward A; positive Y is downward.
-// Only modify contact friction, not body velocity, gravity, mass or rotation.
+// A settled block has a horizontal no-slip support contact, not a fixed body.
+// Anchor only while the underside is actually touching; rotation and vertical
+// motion are still resolved by Matter. Use one point so rocking is possible.
 const settledBodies=new WeakSet();
 const preSolveVelocity=Resolver.preSolveVelocity;
+const solveVelocity=Resolver.solveVelocity;
+const toLocal=(body,p)=>{const x=p.x-body.position.x,y=p.y-body.position.y,c=Math.cos(body.angle),s=Math.sin(body.angle);return {x:c*x+s*y,y:-s*x+c*y};};
+const offset=(body,p)=>{const c=Math.cos(body.angle),s=Math.sin(body.angle);return {x:c*p.x-s*p.y,y:s*p.x+c*p.y};};
 Resolver.preSolveVelocity=function(pairs){
   for(const pair of pairs){
-    if(!pair.isActive||pair.isSensor)continue;
+    if(!pair.isActive||pair.isSensor){pair.shinsekaiGrip=null;continue;}
     const {parentA:a,parentB:b,normal}=pair.collision;
-    // Restore ordinary pair coefficients every step, including cached pairs.
+    // Restore ordinary coefficients; the no-slip constraint is separate.
     pair.friction=Math.min(a.friction,b.friction);
     pair.frictionStatic=Math.max(a.frictionStatic,b.frictionStatic);
     const upper=normal.y < -0.25 ? a : normal.y > 0.25 ? b : null;
     const lower=upper===a ? b : a;
-    const grip=!!upper && settledBodies.has(upper) && lower.position.y>upper.position.y &&
-      pair.contacts.slice(0,pair.contactCount).some(c=>c.vertex.y>upper.position.y);
+    const contacts=upper&&settledBodies.has(upper)&&lower.position.y>upper.position.y
+      ? pair.contacts.slice(0,pair.contactCount).filter(c=>c.vertex&&c.vertex.y>upper.position.y) : [];
+    if(!contacts.length){pair.shinsekaiGrip=null;continue;}
+    const p={x:contacts.reduce((sum,c)=>sum+c.vertex.x,0)/contacts.length,y:contacts.reduce((sum,c)=>sum+c.vertex.y,0)/contacts.length};
+    let grip=pair.shinsekaiGrip;
     if(grip){
-      pair.friction=1;
-      pair.frictionStatic=1e6; // finite, very high static-friction threshold
+      const oa=offset(a,grip.a),ob=offset(b,grip.b);
+      const ax=a.position.x+oa.x,ay=a.position.y+oa.y,bx=b.position.x+ob.x,by=b.position.y+ob.y;
+      // If rocking changes the supporting face/point, adopt the new contact.
+      if(Math.abs(ay-by)>8||Math.abs((ax+bx)/2-p.x)>22||Math.abs((ay+by)/2-p.y)>12)grip=null;
     }
-    if(pair.shinsekaiGrip!==grip){
-      for(const contact of pair.contacts)contact.tangentImpulse=0;
-      pair.shinsekaiGrip=grip;
-    }
+    if(!grip)grip={a:toLocal(a,p),b:toLocal(b,p)};
+    pair.shinsekaiGrip=grip;
   }
   return preSolveVelocity.call(this,pairs);
+};
+Resolver.solveVelocity=function(pairs,delta){
+  solveVelocity.call(this,pairs,delta);
+  for(const pair of pairs){
+    const grip=pair.shinsekaiGrip;
+    if(!pair.isActive||pair.isSensor||!grip)continue;
+    const {parentA:a,parentB:b}=pair.collision;
+    const oa=offset(a,grip.a),ob=offset(b,grip.b);
+    const ma=a.isStatic||a.isSleeping?0:a.inverseMass,mb=b.isStatic||b.isSleeping?0:b.inverseMass;
+    const ia=ma?a.inverseInertia:0,ib=mb?b.inverseInertia:0;
+    const mass=ma+mb+ia*oa.y*oa.y+ib*ob.y*ob.y;
+    if(mass<=0)continue;
+    // Horizontal velocity at the actual material points, including rotation.
+    const va=ma?(a.position.x-a.positionPrev.x)-(a.angle-a.anglePrev)*oa.y:0;
+    const vb=mb?(b.position.x-b.positionPrev.x)-(b.angle-b.anglePrev)*ob.y:0;
+    const drift=a.position.x+oa.x-b.position.x-ob.x;
+    // Small positional bias cancels drift accumulated by overlap separation.
+    const bias=clamp(drift*0.25,-2,2);
+    const j=-(va-vb+bias)/mass;
+    if(ma){a.positionPrev.x-=j*ma;a.anglePrev+=j*ia*oa.y;}
+    if(mb){b.positionPrev.x+=j*mb;b.anglePrev-=j*ib*ob.y;}
+  }
 };
 const base=fileURLToPath(new URL('./public/',import.meta.url));
 const routes={'/':['index.html','text/html; charset=utf-8'],'/app.js':['app.js','text/javascript; charset=utf-8'],'/style.css':['style.css','text/css; charset=utf-8']};
